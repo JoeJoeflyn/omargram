@@ -98,7 +98,7 @@ else
           done
         fi
         rm -f "$SOCK" 2>/dev/null
-        nohup "$PY" "$PLUGIN_DIR/omargram_daemon.py" > "$RUN_DIR/daemon.log" 2>&1 &
+        nohup "$PY" "$PLUGIN_DIR/omargram_daemon.py" > "$RUN_DIR/daemon.log" 2>&1 9>&- &
         for i in $(seq 1 25); do
           is_daemon_alive && { _alive=1; break; }
           sleep 0.2

@@ -1505,6 +1505,8 @@ if __name__ == "__main__":
 
     def _graceful_shutdown(signum, frame):
         daemon.running = False
+        # asyncio cleanup can hang on stuck Telethon tasks; SIGALRM kills us if it does
+        signal.alarm(10)
 
     try:
         signal.signal(signal.SIGTERM, _graceful_shutdown)
