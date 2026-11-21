@@ -263,7 +263,7 @@ Item {
   // 3b. Topics View (replaces chat list when a forum chat is open)
   Item {
     id: topicsView
-    visible: p.selectedChat && p.selectedChat.is_forum && (p.forumTopics.length > 0 || p.loadingTopics) && !p.sidebarCollapsed
+    visible: !!(p.selectedChat && p.selectedChat.is_forum && (p.forumTopics.length > 0 || p.loadingTopics) && !p.sidebarCollapsed)
     anchors.top: headerCard.bottom
     anchors.topMargin: Style.space(6)
     anchors.bottom: parent.bottom
@@ -551,7 +551,7 @@ Item {
         contentItem: Text {
           textFormat: Text.PlainText
           text: modelData.unread_count > 0 ? (modelData.title + " (" + modelData.unread_count + " unread)") : (modelData.title || "")
-          color: Color.popups.foreground
+          color: Color.popups.text
           font.family: p.fontFamily
           font.pixelSize: Style.font.caption
         }
@@ -706,7 +706,7 @@ Item {
 
               // Outgoing Status Checks (✓ / ✓✓)
               Row {
-                visible: modelData.last_message && modelData.last_message.out === true
+                visible: !!(modelData.last_message && modelData.last_message.out === true)
                 spacing: -3
                 anchors.verticalCenter: parent.verticalCenter
 
@@ -718,7 +718,7 @@ Item {
                 }
 
                 Text {
-                  visible: modelData.last_message && (modelData.last_message.status === "read" || modelData.last_message.is_read)
+                  visible: !!(modelData.last_message && (modelData.last_message.status === "read" || modelData.last_message.is_read))
                   text: "\uf00c"
                   color: Color.accent
                   font.family: p.fontFamily
@@ -955,7 +955,7 @@ Item {
 
         // 4. Delete Chat (for private DMs)
         Rectangle {
-          visible: contextMenu.targetChat && contextMenu.targetChat.is_user
+          visible: !!(contextMenu.targetChat && contextMenu.targetChat.is_user)
           width: parent.width
           height: Style.space(28)
           radius: Style.space(4)
@@ -1022,8 +1022,10 @@ Item {
 
     BorderSurface {
       id: profileBox
-      anchors.top: headerCard.bottom
-      anchors.topMargin: Style.space(4)
+      // headerCard is the menu's sibling, not the box's, so anchoring to it was ignored and
+      // the box sat over the header. The menu fills the sidebar, as headerCard's parent does.
+      anchors.top: parent.top
+      anchors.topMargin: headerCard.height + Style.space(4)
       anchors.left: parent.left
       anchors.leftMargin: Style.space(4)
       width: Style.space(220)

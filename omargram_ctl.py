@@ -289,7 +289,9 @@ def pick_file_dialog():
         return {"success": False, "error": str(e)}
     return {"success": True, "cancelled": True}
 
-def browse_directory(dir_path="pictures", limit=80):
+# A folder lists its folders, then its files newest first. Past the limit the rest is left out
+# and the reply says so (80 used to drop the rest of a busy Downloads without a word).
+def browse_directory(dir_path="pictures", limit=400):
     home = os.path.expanduser("~")
     if dir_path == "pictures":
         path = os.path.join(home, "Pictures")
@@ -336,7 +338,9 @@ def browse_directory(dir_path="pictures", limit=80):
         "success": True,
         "current_path": path,
         "parent_path": parent_path if parent_path != path else "",
-        "entries": entries[:limit]
+        "entries": entries[:limit],
+        "total": len(entries),
+        "truncated": len(entries) > limit
     }
 
 def search_files(query, root_dir="~", limit=60):

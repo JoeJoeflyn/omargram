@@ -31,6 +31,19 @@ Item {
         inputArea.forceActiveFocus()
       }
     }
+    // A file was attached: type its caption straight away
+    function onComposerFocusSeqChanged() {
+      inputArea.forceActiveFocus()
+    }
+  }
+
+  // Where a message goes, said before it is sent. In a forum group that is the open topic;
+  // with none picked yet nothing can be sent, and the text typed so far is kept.
+  readonly property bool canSend: !!p.selectedChat && !p.needsTopic
+  readonly property string target: {
+    if (!p.selectedChat) return ""
+    if (p.selectedChat.is_forum && p.activeTopic) return p.activeTopic.title || "General"
+    return p.selectedChat.title || ""
   }
 
   Column {
@@ -125,7 +138,7 @@ Item {
           anchors.verticalCenter: parent.verticalCenter
 
           Image {
-            visible: p.attachedFile && p.attachedFile.isImage
+            visible: !!(p.attachedFile && p.attachedFile.isImage)
             anchors.fill: parent
             source: (p.attachedFile && p.attachedFile.isImage) ? p.attachedFile.preview : ""
             fillMode: Image.PreserveAspectCrop
@@ -164,6 +177,8 @@ Item {
           }
 
           Text {
+            width: parent.width
+            elide: Text.ElideRight
             textFormat: Text.PlainText
             text: "Ready to send • Add optional caption below"
             color: p.dim
@@ -269,7 +284,10 @@ Item {
             selectByMouse: true
             background: null
             leftPadding: 0; rightPadding: 0; topPadding: 0; bottomPadding: 0
-            placeholderText: p.editingMessage ? "Edit message..." : (p.attachedFile ? "Add a caption..." : (p.selectedChat ? "Message " + p.selectedChat.title + "..." : "Type a message..."))
+            placeholderText: p.editingMessage ? "Edit message..."
+              : (p.needsTopic ? "Pick a topic to write in..."
+              : (p.attachedFile ? "Add a caption..."
+              : (root.target ? "Message " + root.target + "..." : "Type a message...")))
             placeholderTextColor: p.dim
 
             Keys.onPressed: function(event) {
@@ -309,7 +327,7 @@ Item {
           anchors.verticalCenter: parent.verticalCenter
           implicitWidth: Style.space(28); implicitHeight: Style.space(28)
           radius: width / 2.0
-          color: (inputArea.text.trim().length > 0 || p.attachedFile !== null) ? Color.accent : Qt.rgba(1, 1, 1, 0.05)
+          color: (root.canSend && (inputArea.text.trim().length > 0 || p.attachedFile !== null)) ? Color.accent : Qt.rgba(1, 1, 1, 0.05)
           borderSpec: Border.none
           scale: sendMouse.pressed ? 0.92 : (sendMouse.containsMouse ? 1.05 : 1.0)
           Behavior on scale { NumberAnimation { duration: 120; easing.type: Easing.OutQuad } }
@@ -317,7 +335,7 @@ Item {
           Text {
             anchors.centerIn: parent
             text: p.editingMessage ? "\uf00c" : "\uf1d8"
-            color: (inputArea.text.trim().length > 0 || p.attachedFile !== null) ? p.accentForeground : p.dim
+            color: (root.canSend && (inputArea.text.trim().length > 0 || p.attachedFile !== null)) ? p.accentForeground : p.dim
             font.family: p.fontFamily
             font.pixelSize: Style.font.caption
           }
@@ -330,7 +348,7 @@ Item {
             id: sendMouse
             anchors.fill: parent
             hoverEnabled: true
-            cursorShape: (inputArea.text.trim().length > 0 || p.attachedFile !== null) ? Qt.PointingHandCursor : Qt.ArrowCursor
+            cursorShape: (root.canSend && (inputArea.text.trim().length > 0 || p.attachedFile !== null)) ? Qt.PointingHandCursor : Qt.ArrowCursor
             onClicked: root.sendMessage()
           }
         }
@@ -339,7 +357,7 @@ Item {
   }
 
   function sendMessage() {
-    if (!p.selectedChat) return
+    if (!root.canSend) return
     var txt = inputArea.text.trim()
     if (p.attachedFile) {
       p.sendFileToActiveChat(p.attachedFile.path, txt)

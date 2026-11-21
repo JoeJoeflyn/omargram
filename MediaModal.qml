@@ -142,7 +142,12 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
           }
 
+          // A sender's name is theirs to choose: shown as plain text and cut short, so a long
+          // one no longer runs under the buttons on the right
           Text {
+            width: Math.min(implicitWidth, Style.space(200))
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
             text: (root.messageData && root.messageData.sender_name) ? root.messageData.sender_name : "Media Viewer"
             color: "#ffffff"
             font.family: p.fontFamily
@@ -152,7 +157,8 @@ Item {
           }
 
           Text {
-            visible: root.messageData && root.messageData.time !== ""
+            visible: !!(root.messageData && root.messageData.time)
+            textFormat: Text.PlainText
             text: root.messageData ? ("• " + root.messageData.time) : ""
             color: Qt.rgba(1, 1, 1, 0.6)
             font.family: p.fontFamily
@@ -162,7 +168,7 @@ Item {
 
           // Size / Duration info
           Text {
-            visible: root.mediaInfo && (root.mediaInfo.formatted_duration || root.mediaInfo.size)
+            visible: !!(root.mediaInfo && (root.mediaInfo.formatted_duration || root.mediaInfo.size))
             text: root.mediaInfo ? ("[" + (root.mediaInfo.formatted_duration ? root.mediaInfo.formatted_duration + " • " : "") + (root.mediaInfo.size || "") + "]") : ""
             color: Qt.rgba(1, 1, 1, 0.5)
             font.family: p.fontFamily
@@ -370,7 +376,9 @@ Item {
           anchors.centerIn: parent
           width: Math.min(parent.width, parent.height * 1.5)
           height: parent.height
-          source: (root.mediaType !== "video" && root.mediaPath) ? ("file://" + root.mediaPath) : (root.mediaThumb ? ("file://" + root.mediaThumb) : "")
+          // Nothing while a video shows: this container is hidden then, but would still load
+          source: root.mediaType === "video" ? ""
+            : (root.mediaPath ? ("file://" + root.mediaPath) : (root.mediaThumb ? ("file://" + root.mediaThumb) : ""))
           fillMode: Image.PreserveAspectFit
           smooth: true
           mipmap: true
@@ -519,7 +527,7 @@ Item {
             }
 
             Text {
-              visible: root.mediaInfo && root.mediaInfo.size
+              visible: !!(root.mediaInfo && root.mediaInfo.size)
               anchors.horizontalCenter: parent.horizontalCenter
               textFormat: Text.PlainText
               text: root.mediaInfo ? root.mediaInfo.size : ""

@@ -157,12 +157,14 @@ Item {
           textFormat: Text.PlainText
           text: {
             if (!p.selectedChat) return ""
+            // In a forum group the open topic is where messages go; nothing named it before
+            if (p.selectedChat.is_forum) return p.activeTopic ? ("# " + (p.activeTopic.title || "General")) : "Pick a topic"
             if (p.selectedChat.online) return "online"
             if (p.selectedChat.is_channel) return "channel"
             if (p.selectedChat.is_group) return "group"
             return p.selectedChat.username ? "@" + p.selectedChat.username : "last seen recently"
           }
-          color: (p.selectedChat && p.selectedChat.online) ? Color.accent : p.dim
+          color: (p.selectedChat && (p.selectedChat.online || (p.selectedChat.is_forum && p.activeTopic))) ? Color.accent : p.dim
           font.family: p.fontFamily
           font.pixelSize: Style.font.caption * 0.85
           elide: Text.ElideRight
@@ -332,26 +334,33 @@ Item {
         font.bold: true
       }
 
-      // Forward button
-      Row {
+      // Forward button. An Item holds the icon row and the click area: inside the Row itself,
+      // the anchored MouseArea stopped the Row from laying out, so icon and label overlapped.
+      Item {
         anchors.verticalCenter: parent.verticalCenter
-        spacing: Style.space(3)
+        implicitWidth: fwdRow.implicitWidth
+        implicitHeight: fwdRow.implicitHeight
         opacity: p.selectedMsgIds.length > 0 ? 1.0 : 0.4
 
-        Text {
-          anchors.verticalCenter: parent.verticalCenter
-          text: "\uf064"
-          color: Color.accent
-          font.family: p.fontFamily
-          font.pixelSize: Style.space(11)
-        }
-        Text {
-          anchors.verticalCenter: parent.verticalCenter
-          text: "Forward"
-          color: Color.accent
-          font.family: p.fontFamily
-          font.pixelSize: Style.font.caption
-          font.bold: true
+        Row {
+          id: fwdRow
+          spacing: Style.space(3)
+
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: "\uf064"
+            color: Color.accent
+            font.family: p.fontFamily
+            font.pixelSize: Style.space(11)
+          }
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Forward"
+            color: Color.accent
+            font.family: p.fontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: true
+          }
         }
 
         ToolTip.visible: fwdSelM.containsMouse
@@ -486,9 +495,16 @@ Item {
       }
     }
 
+    // The chat list refresh hands over a new copy of the open chat whenever any chat changes;
+    // only a different chat (by id) goes back to the latest message, not every refresh
+    property string _shownChatId: ""
+
     Connections {
       target: p
       function onSelectedChatChanged() {
+        var id = p.selectedChat ? String(p.selectedChat.id) : ""
+        if (id === msgListView._shownChatId) return
+        msgListView._shownChatId = id
         msgListView.contentY = 0
         Qt.callLater(function() {
           msgListView.contentY = 0
@@ -783,7 +799,10 @@ Item {
             Image {
               id: photoImg
               anchors.fill: parent
-              source: modelData.media_path ? ("file://" + modelData.media_path) : (modelData.media_thumb ? ("file://" + modelData.media_thumb) : "")
+              // Only photos and stickers: a hidden Image still loads, and every video message
+              // had it decode its .mp4 as a picture (and fail)
+              source: (modelData.media_type !== "photo" && modelData.media_type !== "sticker") ? ""
+                : (modelData.media_path ? ("file://" + modelData.media_path) : (modelData.media_thumb ? ("file://" + modelData.media_thumb) : ""))
               fillMode: Image.PreserveAspectCrop
               sourceSize.width: 600; sourceSize.height: 400
               smooth: true
@@ -1053,7 +1072,7 @@ Item {
 
               // Site name badge (e.g. YouTube, Twitter / X, GitHub, Instagram)
               Text {
-                visible: modelData.webpage && modelData.webpage.site_name !== ""
+                visible: !!(modelData.webpage && modelData.webpage.site_name !== "")
                 width: parent.width
                 textFormat: Text.PlainText
                 text: (modelData.webpage && modelData.webpage.site_name) ? modelData.webpage.site_name : ""
@@ -1066,7 +1085,7 @@ Item {
 
               // Webpage Title
               Text {
-                visible: modelData.webpage && modelData.webpage.title !== ""
+                visible: !!(modelData.webpage && modelData.webpage.title !== "")
                 width: parent.width
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -1081,7 +1100,7 @@ Item {
 
               // Webpage Description snippet
               Text {
-                visible: modelData.webpage && modelData.webpage.description !== ""
+                visible: !!(modelData.webpage && modelData.webpage.description !== "")
                 width: parent.width
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
@@ -1095,7 +1114,7 @@ Item {
 
               // Webpage Thumbnail Preview Image (Click to View Full Photo)
               BorderSurface {
-                visible: modelData.webpage && modelData.webpage.photo !== "" && modelData.webpage.photo !== undefined
+                visible: !!(modelData.webpage && modelData.webpage.photo !== "" && modelData.webpage.photo !== undefined)
                 width: parent.width
                 height: Math.min(Style.space(130), width * 0.52)
                 radius: Style.space(6)
@@ -1234,9 +1253,28 @@ Item {
               anchors.verticalCenter: parent.verticalCenter
             }
 
+            // A send that failed: it stays, marked, and a click sends it again
+            Text {
+              visible: modelData.status === "failed"
+              textFormat: Text.PlainText
+              text: " Not sent · retry"
+              color: p.danger
+              font.family: p.fontFamily
+              font.pixelSize: Style.space(8)
+              font.bold: true
+              anchors.verticalCenter: parent.verticalCenter
+
+              MouseArea {
+                anchors.fill: parent
+                anchors.margins: -4
+                cursorShape: Qt.PointingHandCursor
+                onClicked: p.retrySend(modelData.id)
+              }
+            }
+
             // Outgoing Message Status: Sent (single check ✓), Read/Seen (double check ✓✓)
             Row {
-              visible: msgRow.isOut
+              visible: msgRow.isOut && modelData.status !== "failed"
               spacing: -3
               anchors.verticalCenter: parent.verticalCenter
 

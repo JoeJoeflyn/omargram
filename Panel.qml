@@ -63,6 +63,8 @@ Panel {
   property string pickerCurrentPath: ""
   property string pickerParentPath: ""
   property string pickerSearchQuery: ""
+  property bool pickerTruncated: false
+  property int pickerTotal: 0
   property bool reopenAfterPick: false
 
   property var activeMediaViewer: null
@@ -76,7 +78,8 @@ Panel {
     }
     activeMediaViewer = {
       path: pth,
-      thumb: thm || pth,
+      // A video's own file is no picture: its thumbnail is the message's, or none
+      thumb: (type === "video") ? ((msgData && msgData.media_thumb) || "") : (thm || pth),
       type: type || "photo",
       message: msgData || null,
       info: (msgData && msgData.media_info) ? msgData.media_info : null
@@ -204,8 +207,9 @@ Panel {
     if (!statusProc.running) statusProc.running = true
     if (!daemonOffline) {
       if (!dialogsProc.running) dialogsProc.running = true
-      // Background refresh — don't show loading spinner
-      if (selectedChat) {
+      // Background refresh — don't show loading spinner. A load still running is left to
+      // finish: restarting it on every poll meant a chat slower than the poll never loaded.
+      if (selectedChat && !messagesProc.running && !needsTopic) {
         _loadingChatKey = String(selectedChat.id) + (activeTopic ? "_" + String(activeTopic.id) : "")
         _loadingTopicId = activeTopic ? String(activeTopic.id) : ""
         messagesProc.running = false
@@ -248,22 +252,28 @@ Panel {
     }
     selectedChat = chat
     activeTopic = null
-    // Show cached topics instantly and restore previous topic
-    if (chat.is_forum && topicsCache[String(chat.id)]) {
-      forumTopics = topicsCache[String(chat.id)]
-      if (forumTopics.length > 0) {
+    _forumWithoutTopics = false
+    if (chat.is_forum) {
+      // A forum opens on a topic: the last one read, else the first. Its messages load with it;
+      // the whole chat, every topic mixed, is never shown.
+      var cachedTopics = topicsCache[String(chat.id)] || []
+      forumTopics = cachedTopics
+      if (cachedTopics.length > 0) {
         var lastId2 = lastTopicPerChat[String(chat.id)]
         var found2 = null
-        if (lastId2) {
-          for (var j = 0; j < forumTopics.length; j++) {
-            if (forumTopics[j].id === lastId2) { found2 = forumTopics[j]; break }
-          }
+        for (var j = 0; lastId2 && j < cachedTopics.length; j++) {
+          if (cachedTopics[j].id === lastId2) { found2 = cachedTopics[j]; break }
         }
-        selectTopic(found2 || forumTopics[0])
+        selectTopic(found2 || cachedTopics[0])
+      } else {
+        activeMessages = []
+        loadingMessages = true
+        messagesLoaded = false
       }
-    } else {
-      forumTopics = []
+      loadForumTopics(chat.id)
+      return
     }
+    forumTopics = []
     // Show cached messages instantly if available
     var cacheKey = String(chat.id)
     if (messagesCache[cacheKey]) {
@@ -277,14 +287,13 @@ Panel {
     }
     loadMessages(chat.id)
     markChatRead(chat.id)
-    if (chat.is_forum && (chat.is_group || chat.is_channel)) {
-      loadForumTopics(chat.id)
-    }
   }
 
   function selectChatById(chatId) {
+    // Compared as text: an id from IPC (a notification's "chat <id>") is a string, the
+    // daemon's are numbers, and === never matched them, so a notification opened no chat
     for (var i = 0; i < allChats.length; i++) {
-      if (allChats[i].id === chatId) {
+      if (String(allChats[i].id) === String(chatId)) {
         selectChat(allChats[i])
         break
       }
@@ -302,35 +311,44 @@ Panel {
   property bool loadingTopics: false
   property var topicsCache: ({})
   property var lastTopicPerChat: ({})
-  readonly property bool topicSidebar: (settings && settings.topicLayout) ? settings.topicLayout === "sidebar" : true
+  // A forum group shows one topic at a time and a message goes to the topic shown. Until one is
+  // picked (its topics still loading) nothing is shown or sent: the whole chat used to show,
+  // mixed, and a message typed then went to General, or to whichever topic loaded first.
+  readonly property bool needsTopic: !!(selectedChat && selectedChat.is_forum && !activeTopic && !_forumWithoutTopics)
+  // A forum whose topics could not be listed is shown whole, and a message goes to General
+  property bool _forumWithoutTopics: false
 
   Process {
     id: topicsProc
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        var r = {}
+        try { r = JSON.parse(text || "{}") } catch (e) {}
+        // A reply for a chat no longer open is kept for that chat only. Taken for the open one,
+        // another group's topics showed here and a message went to one of them.
+        var forChat = r.chat_id !== undefined && r.chat_id !== null ? String(r.chat_id) : ""
+        if (r.success && r.topics && forChat) root.topicsCache[forChat] = r.topics
+        if (!root.selectedChat || (forChat && forChat !== String(root.selectedChat.id))) return
         root.loadingTopics = false
-        try {
-          var r = JSON.parse(text || "{}")
-          if (r.success && r.topics) {
-            root.forumTopics = r.topics
-            if (root.selectedChat) {
-              var chatKey = String(root.selectedChat.id)
-              root.topicsCache[chatKey] = r.topics
-              // Auto-select: restore previous topic, or select first
-              if (!root.activeTopic && r.topics.length > 0) {
-                var lastId = root.lastTopicPerChat[chatKey]
-                var found = null
-                if (lastId) {
-                  for (var i = 0; i < r.topics.length; i++) {
-                    if (r.topics[i].id === lastId) { found = r.topics[i]; break }
-                  }
-                }
-                root.selectTopic(found || r.topics[0])
-              }
-            }
+        if (!(r.success && r.topics) || r.topics.length === 0) {
+          // No topics to choose from: show the chat whole, as before, rather than a spinner forever
+          if (root.needsTopic && root.forumTopics.length === 0) {
+            root._forumWithoutTopics = true
+            root.loadMessages(root.selectedChat.id)
           }
-        } catch(e) {}
+          return
+        }
+        root.forumTopics = r.topics
+        // Picked only while none is: a topic already open is never switched under the reader
+        if (!root.activeTopic) {
+          var lastId = root.lastTopicPerChat[String(root.selectedChat.id)]
+          var found = null
+          for (var i = 0; lastId && i < r.topics.length; i++) {
+            if (r.topics[i].id === lastId) { found = r.topics[i]; break }
+          }
+          root.selectTopic(found || r.topics[0])
+        }
       }
     }
   }
@@ -418,9 +436,7 @@ Panel {
 
   function deleteChat(chatId) {
     if (!chatId) return
-    actionProc.running = false
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "delete_chat", String(chatId)]
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "delete_chat", String(chatId)])
 
     allChats = allChats.filter(function(c) { return c.id !== chatId })
     var dck = String(chatId)
@@ -432,9 +448,7 @@ Panel {
 
   function leaveChat(chatId) {
     if (!chatId) return
-    actionProc.running = false
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "leave_chat", String(chatId)]
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "leave_chat", String(chatId)])
 
     allChats = allChats.filter(function(c) { return c.id !== chatId })
     var lck = String(chatId)
@@ -446,9 +460,7 @@ Panel {
 
   function reportSpamAndLeave(chatId) {
     if (!chatId) return
-    actionProc.running = false
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "report_spam", String(chatId)]
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "report_spam", String(chatId)])
 
     allChats = allChats.filter(function(c) { return c.id !== chatId })
     var rsk = String(chatId)
@@ -460,9 +472,7 @@ Panel {
 
   function deleteMessage(chatId, messageId) {
     if (!chatId || !messageId) return
-    actionProc.running = false
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "delete_message", String(chatId), String(messageId)]
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "delete_message", String(chatId), String(messageId)])
 
     // Optimistically remove message from list and cache
     activeMessages = activeMessages.filter(function(m) { return m.id !== messageId })
@@ -487,9 +497,7 @@ Panel {
     if (!chatId || !messageId || !newText) return
     editingMessage = null
 
-    actionProc.running = false
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "edit", String(chatId), String(messageId), newText]
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "edit", String(chatId), String(messageId), newText])
 
     // Optimistically update message text in cache and activeMessages
     var updated = []
@@ -511,9 +519,7 @@ Panel {
   // ---- Pin / Unpin Actions
   function pinMessage(chatId, messageId) {
     if (!chatId || !messageId) return
-    actionProc.running = false
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "pin", String(chatId), String(messageId)]
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "pin", String(chatId), String(messageId)])
 
     var updated = []
     for (var i = 0; i < activeMessages.length; i++) {
@@ -528,11 +534,9 @@ Panel {
 
   function unpinMessage(chatId, messageId) {
     if (!chatId) return
-    actionProc.running = false
     var args = ["unpin", String(chatId)]
     if (messageId) args.push(String(messageId))
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", "")].concat(args)
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", "")].concat(args))
 
     var updated = []
     for (var i = 0; i < activeMessages.length; i++) {
@@ -577,10 +581,8 @@ Panel {
     var toDelete = selectedMsgIds.slice()
     var cid = selectedChat.id
 
-    actionProc.running = false
     var args = ["delete_batch", String(cid)].concat(toDelete.map(String))
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", "")].concat(args)
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", "")].concat(args))
 
     activeMessages = activeMessages.filter(function(m) { return toDelete.indexOf(m.id) < 0 })
     var bk = String(cid) + (activeTopic ? "_" + String(activeTopic.id) : "")
@@ -622,10 +624,8 @@ Panel {
     var fromCid = selectedChat.id
     var ids = forwardMsgIds.slice()
 
-    actionProc.running = false
     var args = ["forward", String(fromCid), String(toChatId)].concat(ids.map(String))
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", "")].concat(args)
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", "")].concat(args))
 
     closeForwardDialog()
     exitSelectMode()
@@ -645,9 +645,7 @@ Panel {
 
   function sendReactionBackend(chatId, messageId, emoticon) {
     if (!chatId || !messageId) return
-    actionProc.running = false
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "reaction", String(chatId), String(messageId), emoticon || "clear"]
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "reaction", String(chatId), String(messageId), emoticon || "clear"])
   }
 
   function sendReaction(chatId, messageId, emoticon) {
@@ -673,9 +671,7 @@ Panel {
     var isRemoving = (normInput === "clear" || normInput === "remove" || currentChosen === normInput)
     var targetEmoticon = isRemoving ? "clear" : (normInput || "👍")
 
-    actionProc.running = false
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "reaction", String(chatId), String(messageId), targetEmoticon]
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "reaction", String(chatId), String(messageId), targetEmoticon])
 
     // Optimistically update message reaction in cache ONLY (do not reassign activeMessages to avoid ListView scroll resets)
     if (messagesCache[chatId]) {
@@ -728,7 +724,7 @@ Panel {
   }
 
   function sendMessageToActiveChat(text) {
-    if (!text || !selectedChat) return
+    if (!text || !selectedChat || needsTopic) return
     var cid = selectedChat.id
     
     var now = new Date()
@@ -765,13 +761,60 @@ Panel {
     activeMessages = currentMsgs
     messagesCache[cacheKey] = currentMsgs
 
-    sendProc.running = false
     var sendArgs = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "send", String(cid), text]
     if (activeTopic) sendArgs.push("--topic", String(activeTopic.id))
     if (repId) sendArgs.push("--reply-to", repId)
-    sendProc.command = sendArgs
-    sendProc.running = true
+    _addPending(cacheKey, optMsg, sendArgs)
+    root.runSend(sendArgs, optMsg.id)
     clearReply()
+  }
+
+  // ---- Messages on their way. Each stays shown until its send has finished: a poll in
+  // between used to drop it (it vanished, then came back once Telegram had it, or never if the
+  // send failed). A failed one stays, marked, and a click on it sends it again.
+  property var _pendingOut: []      // [{ key, msg, cmd }]
+  property var _sendsInFlight: []   // optimistic ids, in the order their sends started
+
+  function _addPending(key, msg, cmd) {
+    _pendingOut = _pendingOut.concat([{ key: key, msg: msg, cmd: cmd }])
+  }
+
+  function _withPending(key, msgs) {
+    var ids = {}
+    for (var i = 0; i < msgs.length; i++) ids[msgs[i].id] = true
+    var extra = []
+    for (var j = _pendingOut.length - 1; j >= 0; j--) {
+      var pe = _pendingOut[j]
+      if (pe.key === key && !ids[pe.msg.id]) extra.push(pe.msg)
+    }
+    return extra.length ? extra.concat(msgs) : msgs
+  }
+
+  function _setPendingStatus(optId, status) {
+    var updated = null
+    _pendingOut = _pendingOut.map(function(pe) {
+      if (pe.msg.id !== optId) return pe
+      updated = Object.assign({}, pe.msg, { status: status })
+      return { key: pe.key, msg: updated, cmd: pe.cmd }
+    })
+    if (!updated) return
+    activeMessages = activeMessages.map(function(m) { return m.id === optId ? updated : m })
+  }
+
+  function _settleSend(optId, ok) {
+    if (optId === undefined || optId === null) return
+    if (ok) _pendingOut = _pendingOut.filter(function(pe) { return pe.msg.id !== optId })
+    else _setPendingStatus(optId, "failed")
+  }
+
+  function retrySend(optId) {
+    for (var i = 0; i < _pendingOut.length; i++) {
+      if (_pendingOut[i].msg.id === optId && _pendingOut[i].msg.status === "failed") {
+        _setPendingStatus(optId, "sent")
+        runSend(_pendingOut[i].cmd, optId)
+        return
+      }
+    }
   }
 
   function attachFile(path) {
@@ -782,9 +825,10 @@ Panel {
     attachedFile = {
       path: path,
       name: fname,
-      preview: "file://" + path,
+      preview: fileUrl(path),
       isImage: isImg
     }
+    composerFocusSeq++
   }
 
   function clearAttachedFile() {
@@ -854,16 +898,28 @@ Panel {
     searchRecursive = false
   }
 
+  // The system file chooser, for any file the in-panel list does not show. The panel steps
+  // aside while it is up (it holds the keyboard) and comes back with the file attached.
+  // `opened` is read-only: assigning it threw here, so this never got as far as the chooser.
   function openNativeFilePicker() {
     closeFilePicker()
     reopenAfterPick = true
-    opened = false
+    root.close()
     pickFileProc.running = false
     pickFileProc.running = true
   }
 
+  // A local path as a URL Image can load: "#", "?" or "%" in a file name broke "file://" + path
+  function fileUrl(path) {
+    if (!path) return ""
+    return "file://" + String(path).split("/").map(encodeURIComponent).join("/")
+  }
+
+  // Composer.qml focuses its input when this changes: after a file is attached, for the caption
+  property int composerFocusSeq: 0
+
   function sendFileToActiveChat(filePath, caption) {
-    if (!filePath || !selectedChat) return
+    if (!filePath || !selectedChat || needsTopic) return
     var cid = selectedChat.id
     
     var now = new Date()
@@ -905,7 +961,6 @@ Panel {
     messagesCache[fileCacheKey] = currentMsgs
     clearAttachedFile()
 
-    sendProc.running = false
     var cmd = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "send_file", String(cid), filePath]
     if (caption) cmd.push(caption)
     else cmd.push("")
@@ -913,17 +968,15 @@ Panel {
     if (activeTopic) cmd.push("--topic", String(activeTopic.id))
     clearReply()
 
-    sendProc.command = cmd
-    sendProc.running = true
+    _addPending(fileCacheKey, optMsg, cmd)
+    root.runSend(cmd, optMsg.id)
   }
 
   function markChatRead(chatId) {
     if (!chatId) return
-    actionProc.running = false
     var args = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "mark_read", String(chatId)]
     if (activeTopic) args.push(String(activeTopic.id))
-    actionProc.command = args
-    actionProc.running = true
+    root.runAction(args)
 
     var target = null
     for (var i = 0; i < allChats.length; i++) {
@@ -959,23 +1012,17 @@ Panel {
   }
 
   function sendPhoneCode(phone) {
-    actionProc.running = false
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "send_code", phone]
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "send_code", phone])
   }
 
   function submitCode(code, pwd) {
-    actionProc.running = false
     var args = ["submit_code", code]
     if (pwd) args.push(pwd)
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", "")].concat(args)
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", "")].concat(args))
   }
 
   function logout() {
-    actionProc.running = false
-    actionProc.command = [Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "logout"]
-    actionProc.running = true
+    root.runAction([Qt.resolvedUrl("omargram_sock.sh").toString().replace("file://", ""), "logout"])
     isAuthorized = false
     selectedChat = null
     allChats = []
@@ -996,7 +1043,9 @@ Panel {
           if (d.running === true) {
             root.resetFailures()
             root.isAuthorized = d.authorized === true
-            root.unreadCount = d.unread_total || 0
+            // Once the chat list is in, it is the one source of the count (it leaves out the
+            // chat being read); taking the daemon's total here too made the badge alternate.
+            if (root.allChats.length === 0) root.unreadCount = d.unread_total || 0
             if (d.user) {
               root.userName = d.user.name || ""
               root.userUsername = d.user.username || ""
@@ -1094,16 +1143,18 @@ Panel {
           var d = JSON.parse(text || "{}")
           if (d.success && d.messages && d.chat_id) {
             var respKey = String(d.chat_id) + (root._loadingTopicId ? "_" + root._loadingTopicId : "")
-            root.messagesCache[respKey] = d.messages
+            // Messages still being sent stay on top of what Telegram returned
+            var shown = root._withPending(respKey, d.messages || [])
+            root.messagesCache[respKey] = shown
             // Only update if this response is for the chat we're currently viewing
             if (root.selectedChat && respKey === root._loadingChatKey) {
-              var digest = JSON.stringify(d.messages || [])
+              var digest = JSON.stringify(shown)
               // Skip reassigning activeMessages when nothing changed: a JS-array
               // model reassignment resets the ListView's contentY, which snaps the
               // view back to the latest message every poll (1500ms) and breaks scrolling.
               if (digest !== root._lastMsgDigest) {
                 root._lastMsgDigest = digest
-                root.activeMessages = d.messages || []
+                root.activeMessages = shown
               }
               root.messagesLoaded = true
               root.loadingMessages = false
@@ -1120,19 +1171,39 @@ Panel {
     }
   }
 
+  // Sends and other changes (react, edit, pin, delete, mark read...) each run one after
+  // another, in order, on their own process. Starting one used to stop the one still running,
+  // so a second message or reaction within a moment of the first lost the first, though the
+  // panel already showed it done.
+  property var _actionQueue: []
+  property var _sendQueue: []
+  function runAction(cmd) { _enqueue(_actionQueue, actionProc, { cmd: cmd }) }
+  function runSend(cmd, optId) { _enqueue(_sendQueue, sendProc, { cmd: cmd, optId: optId }) }
+  function _enqueue(queue, proc, item) {
+    queue.push(item)
+    if (!proc.running) _runNextIn(queue, proc)
+  }
+  function _runNextIn(queue, proc) {
+    if (queue.length === 0) return
+    var item = queue.shift()
+    if (proc === sendProc) _sendsInFlight.push(item.optId)
+    proc.command = item.cmd
+    proc.running = true
+  }
+
   Process {
     id: sendProc
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        try {
-          var d = JSON.parse(text || "{}")
-          if (d.success && root.selectedChat) {
-            root.loadMessages(root.selectedChat.id)
-          }
-        } catch (e) {}
+        var d = {}
+        try { d = JSON.parse(text || "{}") } catch (e) {}
+        // Sends run one at a time, so the oldest still in flight is the one that finished
+        root._settleSend(root._sendsInFlight.shift(), d.success === true)
+        if (d.success && root.selectedChat) root.loadMessages(root.selectedChat.id)
       }
     }
+    onExited: root._runNextIn(root._sendQueue, sendProc)
   }
 
   Process {
@@ -1171,6 +1242,7 @@ Panel {
         } catch (e) {}
       }
     }
+    onExited: root._runNextIn(root._actionQueue, actionProc)
   }
 
   Process {
@@ -1221,6 +1293,8 @@ Panel {
             root.pickerFiles = d.entries
             root.pickerCurrentPath = d.current_path || ""
             root.pickerParentPath = d.parent_path || ""
+            root.pickerTotal = Number(d.total) || d.entries.length
+            root.pickerTruncated = d.truncated === true
           }
         } catch (e) {}
       }
@@ -1287,21 +1361,13 @@ Panel {
     onTriggered: root.refresh()
   }
 
-  // IPC
-  IpcHandler {
-    target: "omargram"
-    function open() { root.openFromHotkey() }
-    function close() { root.close() }
-    function toggle() { root.toggle() }
-    function chat(chatId: string) {
-      root.openFromHotkey()
-      root._pendingChatId = chatId
-      root.selectChatById(chatId)
-      if (root.selectedChat && String(root.selectedChat.id) === String(chatId)) root._pendingChatId = null
-    }
-    function refresh() {
-      root.refresh()
-    }
+  // Opens the panel on a chat: a notification's "omarchy-shell omargram chat <id>". The IPC
+  // target itself lives in BarWidget.qml, so it answers before the panel was first opened.
+  function openChat(chatId) {
+    root.openFromHotkey()
+    root._pendingChatId = chatId
+    root.selectChatById(chatId)
+    if (root.selectedChat && String(root.selectedChat.id) === String(chatId)) root._pendingChatId = null
   }
 
   // ---- Popup Window
@@ -1667,8 +1733,9 @@ Panel {
       }
 
       BorderSurface {
-        width: Style.space(520)
-        height: Style.space(500)
+        // Never bigger than the panel: at a fixed 520x500 it ran past a smaller one
+        width: Math.min(Style.space(520), parent.width - Style.space(24))
+        height: Math.min(Style.space(500), parent.height - Style.space(24))
         anchors.centerIn: parent
         radius: Style.space(12)
         color: root.surface
@@ -1841,14 +1908,48 @@ Panel {
                   hoverEnabled: true
                   cursorShape: Qt.PointingHandCursor
                   onClicked: {
+                    // A tab shows that folder. Keeping the search filtered the folder shown
+                    // before, so the results did not belong to the tab picked.
                     root.filePickerTab = modelData.id
-                    if (pickerSearchInput.text.trim() !== "") {
-                      root.searchPickerFiles(pickerSearchInput.text)
-                    } else {
-                      root.loadPickerFiles(modelData.id)
-                    }
+                    pickerSearchInput.text = ""
+                    root.loadPickerFiles(modelData.id)
                   }
                 }
+              }
+            }
+
+            // Any other file, through the system file chooser
+            BorderSurface {
+              height: Style.space(26)
+              radius: Style.space(6)
+              implicitWidth: browseRow.implicitWidth + Style.space(14)
+              color: browseM.containsMouse ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.1) : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
+              borderSpec: Border.none
+
+              Row {
+                id: browseRow
+                anchors.centerIn: parent
+                spacing: Style.space(5)
+                Text {
+                  text: ""
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption * 0.9
+                }
+                Text {
+                  text: "Browse…"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption * 0.9
+                }
+              }
+
+              MouseArea {
+                id: browseM
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.openNativeFilePicker()
               }
             }
           }
@@ -1912,7 +2013,8 @@ Panel {
           ListView {
             id: pickerList
             width: parent.width
-            height: Style.space(310)
+            // What the modal has left below the bars, the note under the list included
+            height: Math.max(Style.space(60), parent.height - y - (pickerTruncNote.visible ? pickerTruncNote.height + parent.spacing : 0))
             clip: true
             spacing: Style.space(4)
             model: root.pickerFiles
@@ -1945,7 +2047,7 @@ Panel {
                   Image {
                     visible: !modelData.is_dir && modelData.is_image
                     anchors.fill: parent
-                    source: (!modelData.is_dir && modelData.is_image) ? ("file://" + modelData.path) : ""
+                    source: (!modelData.is_dir && modelData.is_image) ? root.fileUrl(modelData.path) : ""
                     fillMode: Image.PreserveAspectCrop
                     sourceSize.width: 64
                     sourceSize.height: 64
@@ -2009,6 +2111,19 @@ Panel {
                 }
               }
             }
+          }
+
+          // A folder with more entries than are listed says so; they were dropped silently
+          Text {
+            id: pickerTruncNote
+            visible: root.pickerTruncated && pickerSearchInput.text === ""
+            width: parent.width
+            textFormat: Text.PlainText
+            text: "Showing the newest " + root.pickerFiles.length + " of " + root.pickerTotal + ". Search, or Browse… for the rest."
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption * 0.85
+            elide: Text.ElideRight
           }
         }
       }

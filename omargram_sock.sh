@@ -3,16 +3,34 @@
 SOCK="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/omargram/omargram.sock"
 RUN_DIR="$(dirname "$SOCK")"
 PLUGIN_DIR="$(dirname "$(readlink -f "$0")")"
-PY="${OMARGRAM_PYTHON:-$(command -v python3)}"
-[ -x "$PY" ] || PY=/usr/bin/python3
+# The system Python, where python-telethon installs. The shell's PATH can lead to a version
+# manager's python3 (mise, pyenv) without Telethon, and a daemon started with it dies at once.
+PY="${OMARGRAM_PYTHON:-/usr/bin/python3}"
+[ -x "$PY" ] || PY="$(command -v python3)"
 STATE_FILE="$RUN_DIR/restart_state"
 
-jesc() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/\\r}"; printf '%s' "$s"; }
+# JSON wants every control character escaped. Past \n \t \r, one left raw (an ESC in text
+# pasted from a terminal, say) made the whole request invalid and the message was not sent.
+_CTRL=()
+for _c in {1..31}; do printf -v _h '%02x' "$_c"; printf -v _ch "\\x$_h"; _CTRL+=("$_ch"); done
+jesc() {
+  local s="$1" c u
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\t'/\\t}"; s="${s//$'\r'/\\r}"
+  if [[ $s == *[$'\x01'-$'\x1f']* ]]; then
+    for c in "${_CTRL[@]}"; do
+      [[ $s == *"$c"* ]] || continue
+      printf -v u '\\u%04x' "'$c"
+      s="${s//"$c"/$u}"
+    done
+  fi
+  printf '%s' "$s"
+}
 
-# Check if daemon is active and responsive on the socket
+# Check if daemon is active and responsive on the socket. "ping" costs the daemon nothing;
+# "status" asked Telegram for the account (get_me) before every single command.
 is_daemon_alive() {
   [ -S "$SOCK" ] || return 1
-  echo '{"action":"status"}' | socat -t 2 - UNIX-CONNECT:"$SOCK" >/dev/null 2>&1
+  echo '{"action":"ping"}' | socat -t 2 - UNIX-CONNECT:"$SOCK" >/dev/null 2>&1
 }
 
 # Load state
@@ -304,7 +322,14 @@ case "$action" in
     ;;
 esac
 
-resp=$(echo "$json" | socat -t 15 - UNIX-CONNECT:"$SOCK" 2>/dev/null)
+# How long to wait for the daemon's answer. An upload or download takes as long as the file
+# does: at 15 s for everything, a video upload was reported failed while it was still going.
+case "$action" in
+  send_file|send_media) WAIT=900 ;;
+  download_media) WAIT=600 ;;
+  *) WAIT=15 ;;
+esac
+resp=$(echo "$json" | socat -t "$WAIT" - UNIX-CONNECT:"$SOCK" 2>/dev/null)
 if [ -z "$resp" ]; then
   echo '{"success":false,"error":"empty socket response","running":false}'
   exit 1

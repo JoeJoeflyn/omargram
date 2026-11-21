@@ -67,6 +67,22 @@ def load_config():
             pass
     return DEFAULT_API_ID, DEFAULT_API_HASH
 
+def reply_target(reply_to, topic_id):
+    """The message a send replies to: the one quoted, else the topic it goes to.
+
+    A forum topic takes its messages as replies to the topic's first message, whose id is the
+    topic's. General (topic 1) is the exception: its messages reply to nothing, and passing 1
+    replied to the group's first message instead.
+    """
+    def as_id(v):
+        return int(v) if (v is not None and str(v).lstrip("-").isdigit()) else None
+    quoted = as_id(reply_to)
+    if quoted:
+        return quoted
+    topic = as_id(topic_id)
+    return topic if topic and topic != 1 else None
+
+
 def get_avatar_color(name):
     """Generate consistent aesthetic pastel hue from name."""
     colors = [
@@ -229,6 +245,14 @@ class OmarGramDaemon:
 
         @self.client.on(events.MessageRead)
         async def read_handler(event):
+            # Read receipts change the ticks on sent messages: drop the chat's cached messages
+            try:
+                cid = event.chat_id
+                for ck in list(self.messages_cache.keys()):
+                    if ck.startswith(f"{cid}_") or ck == str(cid):
+                        self.messages_cache.pop(ck, None)
+            except Exception:
+                pass
             await self.update_unread_count()
             asyncio.create_task(self.refresh_dialogs_cache())
             self.notify_shell_refresh()
@@ -438,6 +462,7 @@ class OmarGramDaemon:
 
             self.dialogs_cache = result
             self.unread_total = total_unread
+            self._dialogs_fetched = (time.time(), limit)
             return result
         except Exception as e:
             print(f"Error refreshing dialogs: {e}", file=sys.stderr)
@@ -816,7 +841,7 @@ class OmarGramDaemon:
             cid = int(chat_id)
             entity = await self.client.get_entity(cid)
             kwargs = {}
-            rep_id = int(reply_to) if (reply_to and str(reply_to).lstrip("-").isdigit()) else (int(topic_id) if (topic_id and str(topic_id).lstrip("-").isdigit()) else None)
+            rep_id = reply_target(reply_to, topic_id)
             if rep_id is not None:
                 kwargs["reply_to"] = rep_id
             sent = await self.client.send_message(entity, text, **kwargs)
@@ -838,7 +863,7 @@ class OmarGramDaemon:
             entity = await self.client.get_entity(cid)
             if not os.path.exists(file_path):
                 return {"success": False, "error": f"File not found: {file_path}"}
-            rep_id = int(reply_to) if (reply_to and str(reply_to).lstrip("-").isdigit()) else (int(topic_id) if (topic_id and str(topic_id).lstrip("-").isdigit()) else None)
+            rep_id = reply_target(reply_to, topic_id)
             kwargs = {}
             if rep_id is not None:
                 kwargs["reply_to"] = rep_id
@@ -876,9 +901,40 @@ class OmarGramDaemon:
         except Exception as e:
             return {"success": False, "error": str(e)}
 
+    # Actions that change a chat's messages, so a reload right after them must not be served
+    # from the messages cache. Telethon does not reliably raise events for this client's own changes.
+    _MUTATING_ACTIONS = {"send", "send_file", "send_media", "delete_message", "delete_messages", "edit_message",
+                         "pin_message", "unpin_message", "send_reaction", "forward_messages"}
+
+    def _drop_cached_messages(self, chat_id):
+        if chat_id in (None, ""):
+            return
+        for ck in list(self.messages_cache.keys()):
+            if ck.startswith(f"{chat_id}_") or ck == str(chat_id):
+                self.messages_cache.pop(ck, None)
+
     async def execute_command(self, cmd_dict):
         action = cmd_dict.get("action", "")
-        
+        if action not in self._MUTATING_ACTIONS:
+            return await self._execute_command(cmd_dict)
+        chats = [cmd_dict.get("chat_id"), cmd_dict.get("to_chat_id"), cmd_dict.get("from_chat_id")]
+        for cid in chats:
+            self._drop_cached_messages(cid)
+        try:
+            return await self._execute_command(cmd_dict)
+        finally:
+            # A poll that ran during the action may have cached the chat as it was before
+            for cid in chats:
+                self._drop_cached_messages(cid)
+
+    async def _execute_command(self, cmd_dict):
+        action = cmd_dict.get("action", "")
+
+        # The socket bridge's liveness probe. It used to send "status", which costs a Telegram
+        # request (get_me) before every single command.
+        if action == "ping":
+            return {"success": True, "running": True}
+
         if action == "status":
             try:
                 is_connected = self.client.is_connected()
@@ -891,21 +947,32 @@ class OmarGramDaemon:
                 is_auth = await self.client.is_user_authorized() if is_connected else False
                 user_info = None
                 if is_auth:
-                    try:
-                        me = await self.client.get_me()
-                        if me:
-                            me_avatar = await self.get_chat_avatar(me)
-                            my_name = f"{me.first_name or ''} {me.last_name or ''}".strip() or me.username or "Me"
-                            user_info = {
-                                "id": me.id,
-                                "name": my_name,
-                                "username": me.username or "",
-                                "phone": me.phone or "",
-                                "avatar": me_avatar,
-                                "initials": get_initials(my_name)
-                            }
-                    except Exception as me_err:
-                        print(f"Error fetching user info in status: {me_err}", file=sys.stderr)
+                    # get_me() is a request to Telegram every time; the panel asks for status
+                    # every few seconds, so the account details are kept for ten minutes.
+                    cached = getattr(self, "_me_cache", None)
+                    if cached and time.time() - cached[1] < 600:
+                        user_info = cached[0]
+                    else:
+                        try:
+                            me = await self.client.get_me()
+                            if me:
+                                me_avatar = await self.get_chat_avatar(me)
+                                my_name = f"{me.first_name or ''} {me.last_name or ''}".strip() or me.username or "Me"
+                                user_info = {
+                                    "id": me.id,
+                                    "name": my_name,
+                                    "username": me.username or "",
+                                    "phone": me.phone or "",
+                                    "avatar": me_avatar,
+                                    "initials": get_initials(my_name)
+                                }
+                                self._me_cache = (user_info, time.time())
+                        except Exception as me_err:
+                            print(f"Error fetching user info in status: {me_err}", file=sys.stderr)
+                            if cached:
+                                user_info = cached[0]
+                else:
+                    self._me_cache = None
                 return {
                     "running": True,
                     "connected": is_connected,
@@ -1282,6 +1349,11 @@ class OmarGramDaemon:
 
         if action == "dialogs":
             lim = int(cmd_dict.get("limit", 40))
+            # New messages and reads refresh the cache as they happen (the event handlers), so
+            # the panel's poll, every 1.5 s while open, need not fetch every dialog from Telegram.
+            fetched = getattr(self, "_dialogs_fetched", None)
+            if fetched and fetched[1] == lim and time.time() - fetched[0] < 10:
+                return {"success": True, "chats": self.dialogs_cache, "unread_total": self.unread_total}
             chats = await self.refresh_dialogs_cache(lim)
             return {"success": True, "chats": chats, "unread_total": self.unread_total}
 
@@ -1294,7 +1366,10 @@ class OmarGramDaemon:
             cache_key = f"{chat_id}_{topic_id or '0'}"
             import time as _time
             cached = self.messages_cache.get(cache_key)
-            if cached and (_time.time() - cached[1]) < 1.5:
+            # New, edited and deleted messages and read receipts drop a chat's entry as they
+            # arrive (the event handlers); the age limit only bounds what no event reports
+            # (reactions, views).
+            if cached and (_time.time() - cached[1]) < 10:
                 return {"success": True, "chat_id": chat_id, "messages": cached[0]}
             # Fetch messages first (fast), then merge pinned from cache
             msgs = await self.get_messages_for_chat(chat_id, lim, topic_id=topic_id)
