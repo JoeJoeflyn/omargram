@@ -10,7 +10,31 @@ import signal
 import socket
 import re
 import hashlib
-from datetime import datetime
+from datetime import datetime, timezone
+
+
+def to_local_dt(dt):
+    if not dt:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc).astimezone()
+    return dt.astimezone()
+
+
+def format_list_time(dt):
+    local_dt = to_local_dt(dt)
+    if not local_dt:
+        return ""
+    now = datetime.now().astimezone()
+    today = now.date()
+    msg_day = local_dt.date()
+    if msg_day == today:
+        return local_dt.strftime("%H:%M")
+    if (today - msg_day).days == 1:
+        return "Yesterday"
+    if local_dt.year == now.year:
+        return local_dt.strftime("%b %d")
+    return local_dt.strftime("%b %d, %Y")
 
 # Default Telegram API credentials (Official Telegram Android/Desktop public client IDs)
 # Users can also provide custom api_id / api_hash in ~/.config/omargram/config.json
@@ -411,14 +435,10 @@ class OmarGramDaemon:
                                 if not last_msg_text:
                                     last_msg_text = "📄 Document"
                     
-                    dt = d.message.date
+                    dt = to_local_dt(d.message.date)
                     if dt:
                         last_msg_date = dt.strftime("%Y-%m-%d")
-                        now = datetime.now(dt.tzinfo)
-                        if dt.date() == now.date():
-                            last_msg_time = dt.strftime("%H:%M")
-                        else:
-                            last_msg_time = dt.strftime("%b %d")
+                        last_msg_time = format_list_time(dt)
 
                 avatar_path = await self.get_chat_avatar(ent)
 
@@ -575,7 +595,7 @@ class OmarGramDaemon:
                             "url": getattr(wp, "url", "") or getattr(wp, "display_url", "") or "",
                             "photo": wp_photo
                         }
-                dt = m.date
+                dt = to_local_dt(m.date)
                 time_str = dt.strftime("%H:%M") if dt else ""
                 date_str = dt.strftime("%b %d, %Y") if dt else ""
                 result.append({
@@ -755,7 +775,7 @@ class OmarGramDaemon:
                                 "photo": wp_photo
                             }
 
-                dt = m.date
+                dt = to_local_dt(m.date)
                 time_str = dt.strftime("%H:%M") if dt else ""
                 date_str = dt.strftime("%b %d, %Y") if dt else ""
 
@@ -1298,15 +1318,7 @@ class OmarGramDaemon:
                         except Exception:
                             pass
                         if msg.date:
-                            now = msg.date.now(msg.date.tzinfo) if msg.date.tzinfo else msg.date.now()
-                            today = now.date()
-                            msg_day = msg.date.date()
-                            if msg_day == today:
-                                last_time = msg.date.strftime("%H:%M")
-                            elif (today - msg_day).days == 1:
-                                last_time = "Yesterday"
-                            else:
-                                last_time = msg.date.strftime("%b %d")
+                            last_time = format_list_time(msg.date)
                     topics.append({
                         "id": t.id,
                         "title": getattr(t, "title", "General"),

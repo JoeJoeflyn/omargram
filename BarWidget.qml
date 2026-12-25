@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Bar widget: Telegram paper airplane icon that opens the OmarGram panel.
@@ -126,8 +127,8 @@ BarWidget {
           font.family: root.bar ? root.bar.fontFamily : Style.font.family
           font.pixelSize: Style.bar.iconFont
           color: root.opened
-            ? (root.bar && root.bar.activeColor ? root.bar.activeColor : Color.accent)
-            : (root.bar ? root.bar.foreground : Color.foreground)
+            ? button.activeColor
+            : button.foreground
         }
 
         Rectangle {
@@ -136,9 +137,9 @@ BarWidget {
           width: Style.space(6)
           height: Style.space(6)
           radius: width / 2
-          color: (root.bar && root.bar.activeColor) ? root.bar.activeColor : Color.accent
+          color: Commons.Color.accent
           border.width: 1
-          border.color: (root.bar && root.bar.background) ? root.bar.background : Color.background
+          border.color: Commons.Color.background
           anchors.top: parent.top
           anchors.topMargin: Style.space(1)
           anchors.right: parent.right

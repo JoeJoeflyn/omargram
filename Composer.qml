@@ -76,10 +76,11 @@ Item {
         Text {
           width: parent.width - Style.space(40)
           textFormat: Text.PlainText
-          text: p.editingMessage ? ("Edit: " + (p.editingMessage.text || "")) : (p.replyingTo ? (p.replyingTo.sender_name + ": " + (p.replyingTo.text || "Media")) : "")
+          text: (p.editingMessage ? ("Edit: " + (p.editingMessage.text || "")) : (p.replyingTo ? (p.replyingTo.sender_name + ": " + (p.replyingTo.text || "Media")) : "")).replace(/\s+/g, " ")
           color: p.foreground
           font.family: p.fontFamily
           font.pixelSize: Style.font.caption * 0.85
+          maximumLineCount: 1
           elide: Text.ElideRight
           anchors.verticalCenter: parent.verticalCenter
         }

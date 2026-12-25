@@ -753,13 +753,15 @@ Item {
                 elide: Text.ElideRight
               }
 
+              // One line: a quoted message with line breaks drew every line, past the box
               Text {
                 width: parent.width
                 textFormat: Text.PlainText
-                text: replyQuoteBox.replyText
+                text: String(replyQuoteBox.replyText).replace(/\s+/g, " ").trim()
                 color: msgRow.isOut ? Qt.rgba(p.accentForeground.r, p.accentForeground.g, p.accentForeground.b, 0.85) : p.foreground
                 font.family: p.fontFamily
                 font.pixelSize: Style.font.caption * 0.78
+                maximumLineCount: 1
                 elide: Text.ElideRight
               }
             }

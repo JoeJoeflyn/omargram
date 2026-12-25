@@ -848,6 +848,36 @@ Panel {
     loadPickerFiles(filePickerTab)
   }
 
+  // When a picked-from file was last changed, so the one just saved stands out:
+  // "just now", "5 min ago", "today 14:32", "yesterday 09:10", "Nov 3, 18:05", "Nov 3, 2025".
+  function fileAge(mtime, nowMs) {
+    if (!mtime) return ""
+    var d = new Date(mtime * 1000)
+    var now = new Date(nowMs !== undefined ? nowMs : Date.now())
+    var secs = Math.floor((now.getTime() - d.getTime()) / 1000)
+    if (secs >= 0 && secs < 60) return "just now"
+    if (secs >= 0 && secs < 3600) return Math.floor(secs / 60) + " min ago"
+    var day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    var hm = Qt.formatDateTime(d, "hh:mm")
+    if (d.getTime() >= day && d.getTime() < day + 86400000) return "today " + hm
+    if (d.getTime() >= day - 86400000 && d.getTime() < day) return "yesterday " + hm
+    if (d.getFullYear() === now.getFullYear()) return Qt.formatDateTime(d, "MMM d") + ", " + hm
+    return Qt.formatDateTime(d, "MMM d, yyyy")
+  }
+
+  function fileMeta(entry) {
+    if (!entry) return ""
+    var parts = []
+    if (entry.is_dir) parts.push("Folder")
+    else {
+      if (entry.dir) parts.push(entry.dir)
+      if (entry.size) parts.push(entry.size >= 1024 * 1024 ? (entry.size / (1024 * 1024)).toFixed(1) + " MB" : Math.max(1, Math.round(entry.size / 1024)) + " KB")
+    }
+    var age = fileAge(entry.mtime)
+    if (age) parts.push(age)
+    return parts.join(" • ")
+  }
+
   function loadPickerFiles(tab) {
     if (tab === "pictures" || tab === "downloads" || tab === "home") filePickerTab = tab
     pickerSearchQuery = ""
@@ -2084,7 +2114,7 @@ Panel {
                   }
 
                   Text {
-                    text: (modelData.is_dir ? "Folder" : ((modelData.dir ? (modelData.dir + " • ") : "") + (modelData.size ? ((modelData.size / 1024 > 1024) ? ((modelData.size / (1024*1024)).toFixed(1) + " MB") : (Math.round(modelData.size / 1024) + " KB")) : "")))
+                    text: root.fileMeta(modelData)
                     textFormat: Text.PlainText
                     color: root.dim
                     font.family: root.fontFamily
